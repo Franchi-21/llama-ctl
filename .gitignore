@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Local runtime state, secrets & overrides
+.env
+.env.*
+!.env.example
+.last_state.toml
+.last_state.env
+docker-compose.override.yml
+router-presets.ini
+*.log
+*.tmp

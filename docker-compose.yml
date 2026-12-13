@@ -1,0 +1,64 @@
+services:
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-${BACKEND:-rocm}
+    container_name: IA-Local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PORT:-8081}:8080"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - "${VIDEO_GID:-983}"
+      - "${RENDER_GID:-987}"
+    security_opt:
+      - seccomp:unconfined
+    cap_add:
+      - SYS_NICE
+    shm_size: "${SHM_SIZE:-2gb}"
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    volumes:
+      - ${MODELS_DIR:-~/.llama/models}:/models:ro
+      - ${NGRAM_CACHE_DIR:-~/.llama/ngram-cache}:/ngram-cache:rw
+    environment:
+      # Optional ROCm architecture override for compatible AMD GPUs
+      HSA_OVERRIDE_GFX_VERSION: "${HSA_OVERRIDE_GFX_VERSION:-10.3.0}"
+
+      # Network, OpenAI/Anthropic-compatible API, and templates (localhost only, no API key)
+      LLAMA_ARG_HOST: "0.0.0.0"
+      LLAMA_ARG_PORT: "8080"
+      LLAMA_ARG_CORS_ORIGINS: "${CORS_ORIGINS:-localhost}"
+      LLAMA_ARG_JINJA: "${JINJA:-1}"
+      LLAMA_ARG_ENDPOINT_SLOTS: "${ENDPOINT_SLOTS:-1}"
+      LLAMA_ARG_ENDPOINT_METRICS: "${ENDPOINT_METRICS:-1}"
+      LLAMA_ARG_LOG_VERBOSITY: "${LOG_VERBOSITY:-4}"
+
+      # Context, memory, weight loading, and cache (Flash Attention + KV cache + Auto-Fit + Prompt Cache)
+      LLAMA_ARG_N_PARALLEL: "${N_PARALLEL:-1}"
+      LLAMA_ARG_KV_UNIFIED: "${KV_UNIFIED:-0}"
+      LLAMA_ARG_FLASH_ATTN: "${FLASH_ATTN:-on}"
+      LLAMA_ARG_CACHE_TYPE_K: "${CACHE_TYPE_K:-q8_0}"
+      LLAMA_ARG_CACHE_TYPE_V: "${CACHE_TYPE_V:-q8_0}"
+      LLAMA_ARG_FIT: "${FIT:-on}"
+      LLAMA_ARG_FIT_TARGET: "${FIT_TARGET:-1024}"
+      LLAMA_ARG_FIT_CTX: "${FIT_CTX:-4096}"
+      LLAMA_ARG_LOAD_MODE: "${LOAD_MODE:-auto}"
+      LLAMA_ARG_CACHE_REUSE: "${CACHE_REUSE:-256}"
+      LLAMA_ARG_CACHE_RAM: "${CACHE_RAM:-8192}"
+      LLAMA_ARG_CONTEXT_SHIFT: "${CONTEXT_SHIFT:-0}"
+      LLAMA_ARG_TIMEOUT: "${TIMEOUT:-600}"
+
+      # GPU offload and tunable batch/thread settings based on available hardware
+      LLAMA_ARG_N_GPU_LAYERS: "${N_GPU_LAYERS:-99}"
+      LLAMA_ARG_BATCH: "${BATCH_SIZE:-2048}"
+      LLAMA_ARG_UBATCH: "${UBATCH_SIZE:-512}"
+      LLAMA_ARG_THREADS: "${THREADS:-6}"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
