@@ -142,6 +142,39 @@ class TestStateToml(unittest.TestCase):
             self.assertEqual(g_miss.returncode, 1)
 
 
+class TestStateSchemaConsistency(unittest.TestCase):
+    def test_schema_covers_emitted_loaded_and_applied_keys(self) -> None:
+        import importlib.util
+        import re
+
+        spec = importlib.util.spec_from_file_location("state_toml_under_test", STATE_TOML)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        spec.loader.exec_module(mod)
+        schema_keys = {
+            env_key
+            for _, fields in mod.SCHEMA
+            for _, env_key in fields
+            if env_key.startswith("LAST_")
+        }
+
+        config_text = (REPO_ROOT / "lib" / "config.fish").read_text(encoding="utf-8")
+        emit_block = config_text.split("function emit_state_kv", 1)[1].split("function save_last_state", 1)[0]
+        emitted = set(re.findall(r"LAST_[A-Z0-9_]+", emit_block))
+
+        match = re.search(r"\^LAST_\(([^)]+)\)\$", config_text)
+        self.assertIsNotNone(match, "Could not find load_state_from_file allowlist regex")
+        loaded = {"LAST_" + k for k in match.group(1).split("|")}
+
+        profiles_text = (REPO_ROOT / "lib" / "profiles.fish").read_text(encoding="utf-8")
+        apply_block = profiles_text.split("function apply_profile_to_requested", 1)[1].split("function open_profile_in_editor", 1)[0]
+        applied = set(re.findall(r"LAST_[A-Z0-9_]+", apply_block))
+
+        self.assertEqual(schema_keys, emitted)
+        self.assertEqual(schema_keys, loaded)
+        self.assertEqual(schema_keys, applied)
+
+
 class TestThemeLoader(unittest.TestCase):
     def test_partial_theme_falls_back_to_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

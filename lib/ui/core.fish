@@ -105,9 +105,15 @@ end
 function run_fzf_menu --argument-names header_text prompt_text
     set -l items $argv[3..-1]
     if command -q fzf
+        set -l quick_bind false
+        if set -q STARTLLM_QUICK_SEARCH_BIND; and test "$STARTLLM_QUICK_SEARCH_BIND" = "true"
+            set quick_bind true
+        end
         set -l extra_fzf_args
         set -l footer_txt (t " ↑↓ Navegar · ↵ Elegir · Escribí para filtrar · Esc Volver " " ↑↓ Navigate · ↵ Select · Type to filter · Esc Back ")
-        if set -q STARTLLM_QUICK_SEARCH_BIND; and test "$STARTLLM_QUICK_SEARCH_BIND" = "true"
+        if test "$quick_bind" = "true"
+            # --expect prints "ctrl-f" as the first output line even when the
+            # query has no matches (exit 1), so we can always detect Ctrl+F.
             set extra_fzf_args $extra_fzf_args --expect=ctrl-f
             set footer_txt (t " ↑↓ Navegar · ↵ Elegir · Escribí para filtrar · Ctrl+F Buscar todo · Esc Volver " " ↑↓ Navigate · ↵ Select · Type to filter · Ctrl+F Search all · Esc Back ")
         end
@@ -120,29 +126,27 @@ function run_fzf_menu --argument-names header_text prompt_text
             --preview 'printf "%b\n" {3..}' --preview-window 'down,32%,wrap,border-rounded' --preview-label (t " Detalle " " Details ") \
             --footer "$footer_txt" \
             --prompt "$prompt_text")
-        set -l rc $status
-        if test $rc -ne 0; or test (count $fzf_out) -eq 0
-            return 1
-        end
-        if set -q STARTLLM_QUICK_SEARCH_BIND; and test "$STARTLLM_QUICK_SEARCH_BIND" = "true"
-            if test "$fzf_out[1]" = "ctrl-f"
+        set -l key ""
+        set -l sel ""
+        if test "$quick_bind" = "true"
+            if test (count $fzf_out) -ge 1
+                set key "$fzf_out[1]"
+            end
+            if test "$key" = "ctrl-f"
                 set -g INTERACTIVE_RESULT "__QUICK_SEARCH__"
                 return 0
             end
-            set -l sel "$fzf_out[2]"
-            if test -z "$sel"
-                return 1
+            if test (count $fzf_out) -ge 2
+                set sel "$fzf_out[2]"
             end
-            set -g INTERACTIVE_RESULT (string split -m 1 '|' -- "$sel")[1]
-            return 0
-        else
-            set -l sel "$fzf_out[1]"
-            if test -z "$sel"
-                return 1
-            end
-            set -g INTERACTIVE_RESULT (string split -m 1 '|' -- "$sel")[1]
-            return 0
+        else if test (count $fzf_out) -ge 1
+            set sel "$fzf_out[1]"
         end
+        if test -z "$sel"
+            return 1
+        end
+        set -g INTERACTIVE_RESULT (string split -m 1 '|' -- "$sel")[1]
+        return 0
     end
 
     echo ""

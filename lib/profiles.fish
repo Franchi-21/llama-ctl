@@ -402,9 +402,15 @@ function copy_profile_sequence --argument-names src_name target_or_count custom_
     mkdir -p "$PROFILES_DIR"; or return 1
 
     set -l mode_arg (string trim -- "$target_or_count")
-    if test -z "$mode_arg"
+    set -l should_prompt false
+    if test "$target_or_count" = "__PROMPT__"
+        set should_prompt true
+    else if test -z "$mode_arg"
+        set should_prompt true
+    end
+    if test "$should_prompt" = "true"
         set -l suggested (next_sequential_profile_name "$src_name")
-        if isatty stdin; and test -z "$PROFILE_NAME_ARG" -o "$target_or_count" = "__PROMPT__"
+        if isatty stdin
             read -P (t "$STARTLLM_BULLET Nombre destino o cantidad en sucesión (Enter para '$suggested', ej: 3 o nuevo-nombre): " "$STARTLLM_BULLET Target name or sequential count (Enter for '$suggested', e.g. 3 or new-name): ") ans_copy
             if test $status -ne 0
                 echo "$MUTED$STARTLLM_SUB_BULLET "(t "Cancelado." "Cancelled.")"$RESET"
