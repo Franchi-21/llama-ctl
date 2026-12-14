@@ -143,6 +143,7 @@ class TestCliEndToEnd(unittest.TestCase):
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
         env["HOME"] = str(self.fake_home)
+        env["LLAMA_DIR"] = str(self.fake_home / ".llama")
         env["MODELS_DIR"] = str(self.models_dir)
         env["PATH"] = f"{self.fake_bin}:{env.get('PATH', '')}"
         env["FAKE_DOCKER_LOG"] = str(self.docker_log)

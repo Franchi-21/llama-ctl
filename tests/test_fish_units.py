@@ -72,6 +72,7 @@ source "$SCRIPT_DIR/lib/ui.fish"
 """
         env = os.environ.copy()
         env["HOME"] = str(self.fake_home)
+        env["LLAMA_DIR"] = str(self.fake_home / ".llama")
         env["MODELS_DIR"] = str(self.models_dir)
         env["STARTLLM_LANG"] = "en"
         env["GPU_VRAM_GB"] = "12.0"

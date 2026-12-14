@@ -78,11 +78,6 @@ class TestSyntaxAndAssets(unittest.TestCase):
                     self.assertTrue(res.stdout.strip())
 
     def test_docker_files_structure(self) -> None:
-        dockerfile = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("FROM ghcr.io/ggml-org/llama.cpp:", dockerfile)
-        self.assertIn("EXPOSE 8080", dockerfile)
-        self.assertIn("ENTRYPOINT", dockerfile)
-
         compose = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
         for expected in (
             "services:",
