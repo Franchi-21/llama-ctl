@@ -324,6 +324,123 @@ echo "REQ_THINK=$REQUESTED_THINK"
         self.assertEqual(out["REQ_PORT"], "8085")
         self.assertEqual(out["REQ_THINK"], "medium")
 
+    def test_profile_clone_prompt_sentinel_non_tty_uses_suggested(self) -> None:
+        res = self.run_fish(
+            """
+set -g EFFECTIVE_MODEL "Qwen3.5-4B-Q6_K.gguf"
+set -g EFFECTIVE_CTX_SIZE "65536"
+set -g EFFECTIVE_BACKEND "vulkan"
+set -g EFFECTIVE_PORT "8085"
+set -g EFFECTIVE_NGL "99"
+set -g EFFECTIVE_THINK "medium"
+save_named_profile "coding" "Daily coding profile" >/dev/null
+copy_profile_sequence "coding" "__PROMPT__" ""
+echo "RC=$status"
+echo "LIST="(string join ',' -- (list_profile_names))
+"""
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        self.assertEqual(out["RC"], "0")
+        self.assertEqual(sorted(out["LIST"].split(",")), ["coding", "coding-1"])
+
+
+    def test_sequential_naming_padding_and_collisions(self) -> None:
+        pdir = self.fake_home / ".llama" / "profiles"
+        for n in ("exp-09", "exp-99", "model_01", "coding", "coding-1", "coding-3", "gap-1", "gap-3"):
+            (pdir / f"{n}.toml").write_text("x = 1\n", encoding="utf-8")
+        res = self.run_fish(
+            """
+echo "PAD9="(next_sequential_profile_name "exp-09")
+echo "PAD99="(next_sequential_profile_name "exp-99")
+echo "UNDER="(next_sequential_profile_name "model_01")
+echo "FROM1="(next_sequential_profile_name "coding-1")
+echo "GAP="(next_sequential_profile_name "gap-1")
+echo "BASE="(next_sequential_profile_name "coding")
+"""
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        self.assertEqual(out["PAD9"], "exp-10")
+        self.assertEqual(out["PAD99"], "exp-100")
+        self.assertEqual(out["UNDER"], "model_02")
+        self.assertEqual(out["FROM1"], "coding-2")
+        self.assertEqual(out["GAP"], "gap-2")
+        self.assertEqual(out["BASE"], "coding-2")
+
+    def test_copy_edge_cases_and_validation(self) -> None:
+        res = self.run_fish(
+            """
+set -g EFFECTIVE_MODEL "Qwen3.5-4B-Q6_K.gguf"
+set -g EFFECTIVE_CTX_SIZE "65536"
+set -g EFFECTIVE_BACKEND "vulkan"
+set -g EFFECTIVE_PORT "8085"
+set -g EFFECTIVE_NGL "99"
+set -g EFFECTIVE_THINK "medium"
+save_named_profile "coding" "Daily coding profile" >/dev/null
+
+copy_profile_sequence "coding" "0" "" >/dev/null 2>&1; echo "ZERO=$status"
+copy_profile_sequence "coding" "51" "" >/dev/null 2>&1; echo "BIG=$status"
+copy_profile_sequence "coding" "bad name" "" >/dev/null 2>&1; echo "BADNAME=$status"
+copy_profile_sequence "nope" "1" "" >/dev/null 2>&1; echo "MISSING=$status"
+
+# Existing destination falls back to sequential name when non-interactive
+save_named_profile "other" "Other profile" >/dev/null
+copy_profile_sequence "coding" "other" "" >/dev/null
+echo "EXISTING_RC=$status"
+echo "OTHER_DESC="(read_profile_meta (profile_file_path "other") "PROFILE_DESC")
+
+# Custom description override via HAS_PROFILE_DESC
+set -g HAS_PROFILE_DESC true
+copy_profile_sequence "coding" "custom-desc" "My custom clone" >/dev/null
+set -g HAS_PROFILE_DESC false
+echo "CUSTOM_DESC="(read_profile_meta (profile_file_path "custom-desc") "PROFILE_DESC")
+echo "LIST="(string join ',' -- (list_profile_names))
+"""
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        self.assertEqual(out["ZERO"], "1")
+        self.assertEqual(out["BIG"], "1")
+        self.assertEqual(out["BADNAME"], "1")
+        self.assertEqual(out["MISSING"], "1")
+        self.assertEqual(out["EXISTING_RC"], "0")
+        self.assertEqual(out["OTHER_DESC"], "Other profile")
+        self.assertEqual(out["CUSTOM_DESC"], "My custom clone")
+        names = sorted(out["LIST"].split(","))
+        self.assertEqual(names, ["coding", "custom-desc", "other", "other-1"])
+
+    def test_apply_profile_force_replace_semantics(self) -> None:
+        res = self.run_fish(
+            """
+set -g EFFECTIVE_MODEL "Qwen3.5-4B-Q6_K.gguf"
+set -g EFFECTIVE_CTX_SIZE "65536"
+set -g EFFECTIVE_BACKEND "vulkan"
+set -g EFFECTIVE_PORT "8085"
+set -g EFFECTIVE_NGL "99"
+set -g EFFECTIVE_THINK "medium"
+save_named_profile "coding" "Daily coding" >/dev/null
+
+set -g REQUESTED_CTX "1111"
+set -g REQUESTED_MODEL "other.gguf"
+apply_profile_to_requested "coding" false
+echo "KEEP_CTX=$REQUESTED_CTX"
+echo "KEEP_MODEL=$REQUESTED_MODEL"
+
+apply_profile_to_requested "coding" true
+echo "RESET_CTX=$REQUESTED_CTX"
+echo "RESET_MODEL=$REQUESTED_MODEL"
+echo "RESET_THINK=$REQUESTED_THINK"
+"""
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = dict(line.split("=", 1) for line in res.stdout.splitlines() if "=" in line)
+        self.assertEqual(out["KEEP_CTX"], "1111")
+        self.assertEqual(out["KEEP_MODEL"], "other.gguf")
+        self.assertEqual(out["RESET_CTX"], "65536")
+        self.assertEqual(out["RESET_MODEL"], "Qwen3.5-4B-Q6_K.gguf")
+        self.assertEqual(out["RESET_THINK"], "medium")
+
 
 class TestDockerFish(FishTestBase):
     def test_write_compose_override_and_router_presets(self) -> None:
