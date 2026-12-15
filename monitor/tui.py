@@ -115,6 +115,7 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             Binding("p", "toggle_pause", theme.tr("Pausar", "Pause"), show=True),
             Binding("r", "reset_stats", "Reset", show=True),
             Binding("b", "run_bench", "Bench", show=True),
+            Binding("s", "sort_cursor_column", theme.tr("Ordenar columna", "Sort column"), show=True),
             Binding("q", "quit", theme.tr("Salir", "Quit"), show=True),
         ]
 
@@ -126,6 +127,9 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             self._log_proc: subprocess.Popen[str] | None = None
             self.last_snap: dict[str, Any] | None = None
             self._table_cache: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]] = {}
+            self._table_sources: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...], tuple[tuple[Any, ...], ...] | None]] = {}
+            self._sort_state: dict[str, tuple[int, bool]] = {}
+            self._column_titles: dict[str, list[str]] = {}
             self._static_cache: dict[str, object] = {}
 
         def compose(self) -> ComposeResult:
@@ -218,33 +222,39 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                 except Exception:
                     pass
 
+        def _init_table_columns(self, selector: str, columns: list[str]) -> None:
+            tbl = self.query_one(selector, DataTable)
+            tbl.add_columns(*columns)
+            self._column_titles[selector] = list(columns)
+
         def _init_tables(self) -> None:
-            t_ov = self.query_one("#tbl-ov-slots", DataTable)
-            t_ov.add_columns("Slot", theme.tr("Estado", "State"), theme.tr("Contexto", "Context"), theme.tr("Uso %", "Use %"), "Gen", theme.tr("Detalles", "Details"))
-
-            t_turns = self.query_one("#tbl-turns", DataTable)
-            t_turns.add_columns(theme.tr("Hora", "Time"), "Prompt tok", "Gen tok", "Prefill tok/s", "Gen tok/s", theme.tr("Duración", "Duration"))
-
-            t_llm = self.query_one("#tbl-llm-mem", DataTable)
-            t_llm.add_columns(theme.tr("Componente LLM", "LLM Component"), theme.tr("Ubicación", "Location"), "Backend", theme.tr("Tamaño", "Size"), theme.tr("Detalle", "Details"))
-
-            t_vp = self.query_one("#tbl-vram-procs", DataTable)
-            t_vp.add_columns("PID", theme.tr("Proceso", "Process"), "VRAM", theme.tr("GTT (RAM compartida)", "GTT (Shared RAM)"), theme.tr("Comando", "Command"))
-
-            t_rp = self.query_one("#tbl-ram-procs", DataTable)
-            t_rp.add_columns("PID", theme.tr("Proceso", "Process"), "RAM (RSS)", "RAM %", "Threads")
-
-            t_cp = self.query_one("#tbl-cpu-procs", DataTable)
-            t_cp.add_columns("PID", theme.tr("Proceso", "Process"), "CPU %", "RAM (RSS)", "Threads")
-
-            t_sf = self.query_one("#tbl-slots-full", DataTable)
-            t_sf.add_columns("Slot", theme.tr("Estado", "State"), "Task", "n_past / n_ctx", theme.tr("Uso %", "Use %"), theme.tr("Generados", "Generated"), theme.tr("Restan", "Remain"), "Speculative")
-
-            t_pr = self.query_one("#tbl-prom", DataTable)
-            t_pr.add_columns(theme.tr("Métrica Prometheus", "Prometheus Metric"), theme.tr("Valor", "Value"))
-
-            t_bn = self.query_one("#tbl-bench", DataTable)
-            t_bn.add_columns(theme.tr("Prueba", "Test"), "Prompt", "Gen", "TTFT", "Prefill tok/s", "Gen tok/s", "Total")
+            self._init_table_columns(
+                "#tbl-ov-slots",
+                ["Slot", theme.tr("Estado", "State"), theme.tr("Contexto", "Context"), theme.tr("Uso %", "Use %"), "Gen", theme.tr("Detalles", "Details")],
+            )
+            self._init_table_columns(
+                "#tbl-turns",
+                [theme.tr("Hora", "Time"), "Prompt tok", "Gen tok", "Prefill tok/s", "Gen tok/s", theme.tr("Duración", "Duration")],
+            )
+            self._init_table_columns(
+                "#tbl-llm-mem",
+                [theme.tr("Componente LLM", "LLM Component"), theme.tr("Ubicación", "Location"), "Backend", theme.tr("Tamaño", "Size"), theme.tr("Detalle", "Details")],
+            )
+            self._init_table_columns(
+                "#tbl-vram-procs",
+                ["PID", theme.tr("Proceso", "Process"), "VRAM", theme.tr("GTT (RAM compartida)", "GTT (Shared RAM)"), theme.tr("Comando", "Command")],
+            )
+            self._init_table_columns("#tbl-ram-procs", ["PID", theme.tr("Proceso", "Process"), "RAM (RSS)", "RAM %", "Threads"])
+            self._init_table_columns("#tbl-cpu-procs", ["PID", theme.tr("Proceso", "Process"), "CPU %", "RAM (RSS)", "Threads"])
+            self._init_table_columns(
+                "#tbl-slots-full",
+                ["Slot", theme.tr("Estado", "State"), "Task", "n_past / n_ctx", theme.tr("Uso %", "Use %"), theme.tr("Generados", "Generated"), theme.tr("Restan", "Remain"), "Speculative"],
+            )
+            self._init_table_columns("#tbl-prom", [theme.tr("Métrica Prometheus", "Prometheus Metric"), theme.tr("Valor", "Value")])
+            self._init_table_columns(
+                "#tbl-bench",
+                [theme.tr("Prueba", "Test"), "Prompt", "Gen", "TTFT", "Prefill tok/s", "Gen tok/s", "Total"],
+            )
 
         @staticmethod
         def _unique_row_keys(keys: list[str]) -> list[str]:
@@ -256,11 +266,57 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                 out.append(key if count == 0 else f"{key}#{count}")
             return out
 
-        def _sync_table(self, selector: str, rows: list[tuple[str, ...]], keys: list[str]) -> None:
+        def _sync_table(
+            self,
+            selector: str,
+            rows: list[tuple[str, ...]],
+            keys: list[str],
+            sort_values: list[tuple[Any, ...]] | None = None,
+        ) -> None:
             unique_keys = tuple(self._unique_row_keys(keys))
             if len(unique_keys) != len(rows):
                 unique_keys = tuple(f"row-{i}" for i in range(len(rows)))
-            self._apply_table_rows(selector, unique_keys, tuple(rows))
+            row_values = tuple(rows)
+            sort_tuples = tuple(sort_values) if sort_values is not None else None
+            source = (unique_keys, row_values, sort_tuples)
+            if self._table_sources.get(selector) == source:
+                return
+            self._table_sources[selector] = source
+            self._render_table_source(selector)
+
+        def _render_table_source(self, selector: str) -> None:
+            source = self._table_sources.get(selector)
+            if source is None:
+                return
+            unique_keys, row_values, sort_tuples = source
+            order = list(range(len(row_values)))
+            sort_state = self._sort_state.get(selector)
+            if sort_state is not None:
+                col_idx, reverse = sort_state
+                values = sort_tuples if sort_tuples is not None else row_values
+                if col_idx >= 0:
+                    def _sort_key(idx: int) -> tuple[bool, Any]:
+                        vals = values[idx]
+                        if col_idx >= len(vals):
+                            return (True, 0)
+                        val = vals[col_idx]
+                        return (val is None, val if val is not None else 0)
+
+                    try:
+                        order.sort(key=_sort_key, reverse=reverse)
+                    except TypeError:
+                        order.sort(
+                            key=lambda idx: row_values[idx][col_idx] if col_idx < len(row_values[idx]) else "",
+                            reverse=reverse,
+                        )
+                # Keep the LLM summary row pinned at the bottom while sorting.
+                if selector == "#tbl-llm-mem" and "llm-total" in unique_keys:
+                    order = [idx for idx in order if unique_keys[idx] != "llm-total"] + [
+                        idx for idx in order if unique_keys[idx] == "llm-total"
+                    ]
+            ordered_keys = tuple(unique_keys[idx] for idx in order)
+            ordered_rows = tuple(row_values[idx] for idx in order)
+            self._apply_table_rows(selector, ordered_keys, ordered_rows)
 
         def _apply_table_rows(
             self,
@@ -315,6 +371,40 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                     pass
 
             tbl.call_after_refresh(_restore_table_scroll)
+
+        def _update_sort_headers(self, selector: str) -> None:
+            try:
+                tbl = self.query_one(selector, DataTable)
+            except Exception:
+                return
+            titles = self._column_titles.get(selector, [])
+            state = self._sort_state.get(selector)
+            active_col = state[0] if state is not None else -1
+            indicator = (" ▼" if state[1] else " ▲") if state is not None else ""
+            for idx, column in enumerate(tbl.ordered_columns):
+                base = titles[idx] if idx < len(titles) else column.label.plain.rstrip(" ▲▼")
+                column.label = Text(base + (indicator if idx == active_col else ""))
+            try:
+                tbl._require_update_dimensions = True
+            except Exception:
+                pass
+            tbl.refresh(layout=True)
+
+        def _cycle_sort(self, selector: str, col_idx: int) -> None:
+            current = self._sort_state.get(selector)
+            if current is None or current[0] != col_idx:
+                self._sort_state[selector] = (col_idx, False)
+            elif not current[1]:
+                self._sort_state[selector] = (col_idx, True)
+            else:
+                self._sort_state.pop(selector, None)
+            self._update_sort_headers(selector)
+            self._render_table_source(selector)
+
+        def on_data_table_header_selected(self, event: DataTable.HeaderSelected) -> None:
+            tbl = event.data_table
+            if tbl.id:
+                self._cycle_sort(f"#{tbl.id}", event.column_index)
 
         def _set_static_if_changed(self, selector: str, signature: object, build: Any) -> None:
             if self._static_cache.get(selector) == signature:
@@ -451,6 +541,18 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             if not self.bench_running:
                 self.run_bench_worker()
 
+        def action_sort_cursor_column(self) -> None:
+            focused = self.focused
+            if isinstance(focused, DataTable) and focused.id:
+                self._cycle_sort(f"#{focused.id}", focused.cursor_column)
+            else:
+                self.notify(
+                    theme.tr(
+                        "Enfocá una tabla (click o Tab), movete a la columna y presioná s para ordenar.",
+                        "Focus a table (click or Tab), move to the column, and press s to sort.",
+                    )
+                )
+
         def on_button_pressed(self, event: Button.Pressed) -> None:
             if event.button.id == "btn-bench" and not self.bench_running:
                 self.run_bench_worker()
@@ -507,6 +609,7 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
         def _apply_bench_results(self, results: list[dict[str, Any]]) -> None:
             rows: list[tuple[str, ...]] = []
             keys: list[str] = []
+            sort_values: list[tuple[Any, ...]] = []
             for idx, r in enumerate(results):
                 keys.append(f"bench-{idx}")
                 if r["ok"]:
@@ -521,9 +624,21 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                             f"{r['elapsed_s']:.2f} s",
                         )
                     )
+                    sort_values.append(
+                        (
+                            str(r["name"]).lower(),
+                            int(r["prompt_tok"]),
+                            int(r["gen_tok"]),
+                            float(r["ttft_ms"]),
+                            float(r["prompt_tps"]),
+                            float(r["gen_tps"]),
+                            float(r["elapsed_s"]),
+                        )
+                    )
                 else:
                     rows.append((r["name"], "-", "-", "-", "-", f"ERR: {r['error'][:30]}", f"{r['elapsed_s']:.1f} s"))
-            self._sync_table("#tbl-bench", rows, keys)
+                    sort_values.append((str(r["name"]).lower(), 0, 0, 0.0, 0.0, 0.0, float(r["elapsed_s"])))
+            self._sync_table("#tbl-bench", rows, keys, sort_values)
             self.query_one("#bench-status", Static).update(f"  {theme.ACTIVE_THEME.bullet} {theme.tr('Benchmark completado.', 'Benchmark completed.')}")
 
         def _apply_snapshot(self, snap: dict[str, Any]) -> None:
@@ -617,18 +732,26 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             slots = snap["slots"]
             ov_rows: list[tuple[str, ...]] = []
             ov_keys: list[str] = []
+            ov_sorts: list[tuple[Any, ...]] = []
             sf_rows: list[tuple[str, ...]] = []
             sf_keys: list[str] = []
+            sf_sorts: list[tuple[Any, ...]] = []
             if not slots:
                 ov_rows.append(("-", theme.tr("Sin datos", "No data"), theme.tr("Esperando /slots...", "Waiting for /slots..."), "-", "-", "-"))
                 ov_keys.append("empty")
+                ov_sorts.append((-1, "", -1, -1.0, -1, ""))
                 sf_rows.append(("-", theme.tr("Sin datos", "No data"), "-", "-", "-", "-", "-", "-"))
                 sf_keys.append("empty")
+                sf_sorts.append((-1, "", -1, -1, -1.0, -1, -1, ""))
             else:
                 for s in slots[:12]:
                     if not isinstance(s, dict):
                         continue
                     sid = str(s.get("id", 0))
+                    try:
+                        slot_num = int(s.get("id") or 0)
+                    except (TypeError, ValueError):
+                        slot_num = -1
                     is_proc = bool(s.get("is_processing"))
                     n_ctx = int(s.get("n_ctx") or 0)
                     nt = s.get("next_token")
@@ -644,19 +767,31 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                         if is_proc
                         else f"{theme.ACTIVE_THEME.sub_bullet} IDLE"
                     )
-                    task_s = f"#{s['id_task']}" if s.get("id_task") is not None and int(s.get("id_task")) >= 0 else "-"
-                    rem_s = str(n_rem) if n_rem is not None and int(n_rem) >= 0 else "-"
+                    raw_task = s.get("id_task")
+                    try:
+                        task_num = int(raw_task) if raw_task is not None else -1
+                    except (TypeError, ValueError):
+                        task_num = -1
+                    task_s = f"#{task_num}" if task_num >= 0 else "-"
+                    try:
+                        rem_num = int(n_rem) if n_rem is not None and int(n_rem) >= 0 else -1
+                    except (TypeError, ValueError):
+                        rem_num = -1
+                    rem_s = str(rem_num) if rem_num >= 0 else "-"
                     spec_s = "on" if s.get("speculative") else "off"
                     det = f"task={task_s} · spec={spec_s}"
                     ov_rows.append((sid, st_lbl, f"{formatting.fmt_int(n_past)}/{formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", det))
                     ov_keys.append(f"slot-{sid}")
+                    ov_sorts.append((slot_num, st_lbl, n_past, pct, n_dec, det))
                     sf_rows.append((sid, st_lbl, task_s, f"{formatting.fmt_int(n_past)} / {formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", rem_s, spec_s))
                     sf_keys.append(f"slot-{sid}")
-            self._sync_table("#tbl-ov-slots", ov_rows, ov_keys)
-            self._sync_table("#tbl-slots-full", sf_rows, sf_keys)
+                    sf_sorts.append((slot_num, st_lbl, task_num, n_past, pct, n_dec, rem_num, spec_s))
+            self._sync_table("#tbl-ov-slots", ov_rows, ov_keys, ov_sorts)
+            self._sync_table("#tbl-slots-full", sf_rows, sf_keys, sf_sorts)
 
             # Turn history table
             turn_rows: list[tuple[str, ...]] = []
+            turn_sorts: list[tuple[Any, ...]] = []
             for turn in collector.turn_history:
                 turn_rows.append(
                     (
@@ -668,20 +803,32 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                         f"{turn['dur']:.1f}s",
                     )
                 )
+                turn_sorts.append((turn["time"], turn["p_tok"], turn["g_tok"], turn["p_tps"], turn["g_tps"], turn["dur"]))
             self._sync_table(
                 "#tbl-turns",
                 turn_rows,
                 [f"turn-{i}" for i in range(len(turn_rows))],
+                turn_sorts,
             )
 
             # LLM buffer breakdown across VRAM vs RAM/CPU
             br = snap["llm_breakdown"]
             llm_rows: list[tuple[str, ...]] = []
             llm_keys: list[str] = []
+            llm_sorts: list[tuple[Any, ...]] = []
             if br.get("items"):
                 for it in br["items"]:
                     llm_rows.append((it["component"], it["location"], it["backend"], formatting.fmt_mib(it["mib"]), it["detail"]))
                     llm_keys.append(f"llm-{it['component']}|{it['backend']}|{it['location']}")
+                    llm_sorts.append(
+                        (
+                            str(it["component"]).lower(),
+                            str(it["location"]).lower(),
+                            str(it["backend"]).lower(),
+                            float(it["mib"]),
+                            str(it["detail"]).lower(),
+                        )
+                    )
                 draft_cap = ""
                 if br.get("draft_total_layers") is not None:
                     draft_cap = f" · MTP {br.get('draft_offloaded_layers', '?')}/{br.get('draft_total_layers', '?')}"
@@ -697,42 +844,52 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                     )
                 )
                 llm_keys.append("llm-total")
+                total_mib = float(br.get("vram_total_mib") or 0.0) + float(br.get("ram_total_mib") or 0.0)
+                llm_sorts.append(("total llm (vram / ram)", total_loc.lower(), "", total_mib, total_detail.lower()))
             else:
                 no_data = theme.tr("Sin datos de arranque", "No startup data")
                 waiting = theme.tr("Esperando logs de IA-Local", "Waiting for IA-Local logs")
                 llm_rows.append(("-", no_data, "-", "-", waiting))
                 llm_keys.append("llm-empty")
-            self._sync_table("#tbl-llm-mem", llm_rows, llm_keys)
+                llm_sorts.append(("-", no_data.lower(), "", -1.0, waiting.lower()))
+            self._sync_table("#tbl-llm-mem", llm_rows, llm_keys, llm_sorts)
 
             # Named VRAM / GTT processes
             vram_rows: list[tuple[str, ...]] = []
             vram_keys: list[str] = []
+            vram_sorts: list[tuple[Any, ...]] = []
             if snap["vram_procs"]:
                 for p in snap["vram_procs"]:
                     vram_rows.append((str(p["pid"]), p["name"], formatting.fmt_mib(p["vram_mib"]), formatting.fmt_mib(p["gtt_mib"]), p["cmd"]))
                     vram_keys.append(f"vram-{p['pid']}")
+                    vram_sorts.append((int(p["pid"]), str(p["name"]).lower(), float(p["vram_mib"]), float(p["gtt_mib"]), str(p["cmd"]).lower()))
             else:
                 no_procs = theme.tr("Sin procesos detectados", "No processes detected")
                 req = theme.tr("Requiere DRM fdinfo (AMD/Intel) o nvidia-smi", "Requires DRM fdinfo (AMD/Intel) or nvidia-smi")
                 vram_rows.append(("-", no_procs, "-", "-", req))
                 vram_keys.append("vram-empty")
-            self._sync_table("#tbl-vram-procs", vram_rows, vram_keys)
+                vram_sorts.append((-1, no_procs.lower(), -1.0, -1.0, req.lower()))
+            self._sync_table("#tbl-vram-procs", vram_rows, vram_keys, vram_sorts)
 
             # Top named RAM processes
             ram_rows: list[tuple[str, ...]] = []
             ram_keys: list[str] = []
+            ram_sorts: list[tuple[Any, ...]] = []
             for p in snap["top_ram_procs"]:
                 ram_rows.append((str(p["pid"]), p["name"], formatting.fmt_mib(p["rss_mib"]), f"{p['ram_pct']:.1f}%", str(p["threads"])))
                 ram_keys.append(f"ram-{p['pid']}")
-            self._sync_table("#tbl-ram-procs", ram_rows, ram_keys)
+                ram_sorts.append((int(p["pid"]), str(p["name"]).lower(), float(p["rss_mib"]), float(p["ram_pct"]), int(p["threads"])))
+            self._sync_table("#tbl-ram-procs", ram_rows, ram_keys, ram_sorts)
 
             # Top named CPU processes
             cpu_rows: list[tuple[str, ...]] = []
             cpu_keys: list[str] = []
+            cpu_sorts: list[tuple[Any, ...]] = []
             for p in snap["top_cpu_procs"]:
                 cpu_rows.append((str(p["pid"]), p["name"], f"{p['cpu_pct']:.1f}%", formatting.fmt_mib(p["rss_mib"]), str(p["threads"])))
                 cpu_keys.append(f"cpu-{p['pid']}")
-            self._sync_table("#tbl-cpu-procs", cpu_rows, cpu_keys)
+                cpu_sorts.append((int(p["pid"]), str(p["name"]).lower(), float(p["cpu_pct"]), float(p["rss_mib"]), int(p["threads"])))
+            self._sync_table("#tbl-cpu-procs", cpu_rows, cpu_keys, cpu_sorts)
 
             # KV Summary + Prometheus metrics in Tab 4
             m = snap["metrics"]
@@ -756,7 +913,8 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             metric_keys = sorted(m.keys())
             prom_rows = [(k, f"{m[k]:.4g}") for k in metric_keys]
             prom_keys = [f"prom-{k}" for k in metric_keys]
-            self._sync_table("#tbl-prom", prom_rows, prom_keys)
+            prom_sorts = [(k, float(m[k])) for k in metric_keys]
+            self._sync_table("#tbl-prom", prom_rows, prom_keys, prom_sorts)
 
     LLMMetricsApp().run()
     return 0

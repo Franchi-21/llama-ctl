@@ -20,7 +20,7 @@ Every parameter in `tune` (and `Ctrl+F` quick search) displays official `llama.c
 
 ## TUI Monitor (`llm_metrics.py`)
 
-Launches automatically when starting `IA-Local` in an interactive terminal (pass `--no-monitor` to skip), or manually with `metrics` / `llama-ctl monitor`. Navigate with keys `1`–`6`, mouse, and `p`/`r`/`b`/`q`:
+Launches automatically when starting `IA-Local` in an interactive terminal (pass `--no-monitor` to skip), or manually with `metrics` / `llama-ctl monitor`. Navigate with keys `1`–`6`, mouse, and `p`/`r`/`b`/`s`/`q`. Click a column header (or focus a table, move to the column, and press `s`) to sort ascending → descending → original order; tables show `▲`/`▼` on the active sort column and preserve scroll position while updating.
 
 1. **Overview:** active model, sensors, live `tok/s` chart, and active slots.
 2. **Charts:** `plotext` curves for `gen/prompt tok/s`, moving average, GPU/VRAM/CPU %, temperature/power, and `tok/s/W` efficiency.
