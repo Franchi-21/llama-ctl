@@ -21,6 +21,7 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
         from textual.app import App, ComposeResult
         from textual.binding import Binding
         from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+        from textual.coordinate import Coordinate
         from textual.widgets import Button, DataTable, Footer, RichLog, Static, TabbedContent, TabPane
         from textual_plotext import PlotextPlot
     except ImportError as exc:
@@ -124,6 +125,8 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             self._log_stop = threading.Event()
             self._log_proc: subprocess.Popen[str] | None = None
             self.last_snap: dict[str, Any] | None = None
+            self._table_cache: dict[str, tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]] = {}
+            self._static_cache: dict[str, object] = {}
 
         def compose(self) -> ComposeResult:
             b_sec = theme.ACTIVE_THEME.section_bullet
@@ -243,6 +246,194 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
             t_bn = self.query_one("#tbl-bench", DataTable)
             t_bn.add_columns(theme.tr("Prueba", "Test"), "Prompt", "Gen", "TTFT", "Prefill tok/s", "Gen tok/s", "Total")
 
+        @staticmethod
+        def _unique_row_keys(keys: list[str]) -> list[str]:
+            seen: dict[str, int] = {}
+            out: list[str] = []
+            for key in keys:
+                count = seen.get(key, 0)
+                seen[key] = count + 1
+                out.append(key if count == 0 else f"{key}#{count}")
+            return out
+
+        def _sync_table(self, selector: str, rows: list[tuple[str, ...]], keys: list[str]) -> None:
+            unique_keys = tuple(self._unique_row_keys(keys))
+            if len(unique_keys) != len(rows):
+                unique_keys = tuple(f"row-{i}" for i in range(len(rows)))
+            self._apply_table_rows(selector, unique_keys, tuple(rows))
+
+        def _apply_table_rows(
+            self,
+            selector: str,
+            unique_keys: tuple[str, ...],
+            row_values: tuple[tuple[str, ...], ...],
+        ) -> None:
+            tbl = self.query_one(selector, DataTable)
+            new_state = (unique_keys, row_values)
+            old_state = self._table_cache.get(selector)
+            if old_state == new_state:
+                return
+
+            old_keys, old_rows = old_state if old_state is not None else ((), ())
+            cursor = tbl.cursor_coordinate
+            old_scroll_x = float(tbl.scroll_x)
+            old_scroll_y = float(tbl.scroll_y)
+
+            if old_state is not None and old_keys == unique_keys:
+                for row_idx, (old_row, new_row) in enumerate(zip(old_rows, row_values)):
+                    for col_idx, (old_val, new_val) in enumerate(zip(old_row, new_row)):
+                        if old_val != new_val:
+                            tbl.update_cell_at(Coordinate(row_idx, col_idx), new_val, update_width=True)
+                self._table_cache[selector] = new_state
+                return
+
+            tbl.clear()
+            for key, row in zip(unique_keys, row_values):
+                tbl.add_row(*row, key=key)
+            self._table_cache[selector] = new_state
+
+            row_count = len(row_values)
+            col_count = len(tbl.columns)
+            if row_count > 0:
+                try:
+                    tbl.move_cursor(
+                        row=min(max(cursor.row, 0), row_count - 1),
+                        column=min(max(cursor.column, 0), max(col_count - 1, 0)),
+                        animate=False,
+                        scroll=False,
+                    )
+                except Exception:
+                    pass
+
+            def _restore_table_scroll() -> None:
+                try:
+                    target_x = min(max(old_scroll_x, 0.0), tbl.max_scroll_x)
+                    target_y = min(max(old_scroll_y, 0.0), tbl.max_scroll_y)
+                    if abs(tbl.scroll_x - target_x) > 0.01 or abs(tbl.scroll_y - target_y) > 0.01:
+                        tbl.scroll_to(x=target_x, y=target_y, animate=False, immediate=True)
+                except Exception:
+                    pass
+
+            tbl.call_after_refresh(_restore_table_scroll)
+
+        def _set_static_if_changed(self, selector: str, signature: object, build: Any) -> None:
+            if self._static_cache.get(selector) == signature:
+                return
+            self._static_cache[selector] = signature
+            self.query_one(selector, Static).update(build())
+
+        def _capture_pane_scroll(self) -> tuple[str, float] | None:
+            try:
+                tabs = self.query_one("#tabs", TabbedContent)
+                pane_id = tabs.active
+                if not pane_id:
+                    return None
+                pane = self.query_one(f"#{pane_id}", TabPane)
+                scroller = pane.query_one(VerticalScroll)
+                return (pane_id, float(scroller.scroll_y))
+            except Exception:
+                return None
+
+        def _restore_pane_scroll(self, saved: tuple[str, float] | None) -> None:
+            if saved is None:
+                return
+            pane_id, old_y = saved
+
+            def _restore() -> None:
+                try:
+                    if self.query_one("#tabs", TabbedContent).active != pane_id:
+                        return
+                    pane = self.query_one(f"#{pane_id}", TabPane)
+                    scroller = pane.query_one(VerticalScroll)
+                    target = min(max(old_y, 0.0), scroller.max_scroll_y)
+                    if abs(scroller.scroll_y - target) > 0.01:
+                        scroller.scroll_to(y=target, animate=False, immediate=True)
+                except Exception:
+                    pass
+
+            self.call_after_refresh(_restore)
+
+        @staticmethod
+        def _model_panel_sig(snap: dict[str, Any]) -> tuple[Any, ...]:
+            gguf = snap["gguf"]
+            state = snap["state"]
+            props = snap["props"]
+            br = snap["llm_breakdown"]
+            dgs = props.get("default_generation_settings") or {}
+            return (
+                tuple(sorted((k, str(v)) for k, v in gguf.items())),
+                state.get("LAST_MODEL_FILE"),
+                state.get("LAST_ROUTER_MODE"),
+                state.get("LAST_CTX_SIZE"),
+                state.get("LAST_MMPROJ_FILE"),
+                state.get("LAST_MTP_FILE"),
+                state.get("LAST_SPEC_TYPE"),
+                bool(props.get("model_path")),
+                dgs.get("n_ctx"),
+                br.get("available"),
+                br.get("offloaded_layers"),
+                br.get("total_layers"),
+                br.get("vram_total_mib"),
+                br.get("ram_total_mib"),
+            )
+
+        @staticmethod
+        def _hw_summary_sig(snap: dict[str, Any]) -> tuple[Any, ...]:
+            m = snap["metrics"]
+            gpu = snap["gpu"]
+            sys_info = snap["sys"]
+            return (
+                m.get("llamacpp:kv_cache_usage_ratio", 0.0),
+                m.get("llamacpp:kv_cache_tokens", 0),
+                gpu.get("available"),
+                gpu.get("vendor"),
+                gpu.get("vram_used_mib"),
+                gpu.get("vram_total_mib"),
+                gpu.get("vram_used_gb"),
+                gpu.get("vram_total_gb"),
+                gpu.get("gtt_used_mib"),
+                gpu.get("gtt_total_mib"),
+                gpu.get("gtt_used_gb"),
+                gpu.get("gtt_total_gb"),
+                gpu.get("busy_pct"),
+                gpu.get("temp_c"),
+                gpu.get("temp_junction_c"),
+                gpu.get("power_w"),
+                gpu.get("power_cap_w"),
+                gpu.get("fan_rpm"),
+                gpu.get("sclk"),
+                gpu.get("mclk"),
+                sys_info.get("cpu_pct"),
+                sys_info.get("cpu_freq_mhz"),
+                sys_info.get("cores_phys"),
+                sys_info.get("cores_log"),
+                sys_info.get("ram_used_gb"),
+                sys_info.get("ram_total_gb"),
+                sys_info.get("ram_pct"),
+                sys_info.get("swap_used_gb"),
+                sys_info.get("swap_total_gb"),
+                sys_info.get("swap_pct"),
+                sys_info.get("disk_r_mbs"),
+                sys_info.get("disk_w_mbs"),
+            )
+
+        @staticmethod
+        def _perf_kpi_sig(collector: MetricsCollector, snap: dict[str, Any]) -> tuple[Any, ...]:
+            m = snap["metrics"]
+            gpu = snap["gpu"]
+            return (
+                m.get("llamacpp:tokens_predicted_total", 0.0),
+                m.get("llamacpp:tokens_predicted_seconds_total", 0.0),
+                m.get("llamacpp:prompt_tokens_total", 0.0),
+                m.get("llamacpp:prompt_seconds_total", 0.0),
+                m.get("llamacpp:predicted_tokens_seconds", 0.0),
+                m.get("llamacpp:prompt_tokens_seconds", 0.0),
+                gpu.get("power_w"),
+                collector.live_gen_tps,
+                collector.live_prompt_tps,
+                collector.peak_gen_tps,
+            )
+
         def action_switch_tab(self, tab_id: str) -> None:
             self.query_one("#tabs", TabbedContent).active = tab_id
 
@@ -314,39 +505,60 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                 self.call_from_thread(log_widget.write, styled)
 
         def _apply_bench_results(self, results: list[dict[str, Any]]) -> None:
-            tbl = self.query_one("#tbl-bench", DataTable)
-            tbl.clear()
-            for r in results:
+            rows: list[tuple[str, ...]] = []
+            keys: list[str] = []
+            for idx, r in enumerate(results):
+                keys.append(f"bench-{idx}")
                 if r["ok"]:
-                    tbl.add_row(
-                        r["name"],
-                        f"{r['prompt_tok']} tok",
-                        f"{r['gen_tok']} tok",
-                        f"{r['ttft_ms']:.0f} ms",
-                        f"{r['prompt_tps']:.1f}",
-                        f"{r['gen_tps']:.1f}",
-                        f"{r['elapsed_s']:.2f} s",
+                    rows.append(
+                        (
+                            r["name"],
+                            f"{r['prompt_tok']} tok",
+                            f"{r['gen_tok']} tok",
+                            f"{r['ttft_ms']:.0f} ms",
+                            f"{r['prompt_tps']:.1f}",
+                            f"{r['gen_tps']:.1f}",
+                            f"{r['elapsed_s']:.2f} s",
+                        )
                     )
                 else:
-                    tbl.add_row(r["name"], "-", "-", "-", "-", f"ERR: {r['error'][:30]}", f"{r['elapsed_s']:.1f} s")
+                    rows.append((r["name"], "-", "-", "-", "-", f"ERR: {r['error'][:30]}", f"{r['elapsed_s']:.1f} s"))
+            self._sync_table("#tbl-bench", rows, keys)
             self.query_one("#bench-status", Static).update(f"  {theme.ACTIVE_THEME.bullet} {theme.tr('Benchmark completado.', 'Benchmark completed.')}")
 
         def _apply_snapshot(self, snap: dict[str, Any]) -> None:
             self.last_snap = snap
+            pane_scroll = self._capture_pane_scroll()
             self.query_one("#banner", Static).update(panels.build_status_banner(collector, snap, self.paused))
 
-            model_p = panels.build_model_panel(snap)
-            hw_p = panels.build_hw_summary_panel(snap)
-            self.query_one("#ov-model", Static).update(model_p)
-            self.query_one("#ov-hw", Static).update(hw_p)
-            self.query_one("#hw-detail", Static).update(hw_p)
-            self.query_one("#hw-cores", Static).update(panels.build_cpu_cores_panel(snap))
-            self.query_one("#perf-kpis", Static).update(panels.build_perf_kpi_panel(collector, snap))
-            self.query_one("#cfg-model", Static).update(model_p)
-            self.query_one("#cfg-options", Static).update(panels.build_config_panel(snap))
+            model_sig = self._model_panel_sig(snap)
+            model_builder = lambda: panels.build_model_panel(snap)
+            self._set_static_if_changed("#ov-model", model_sig, model_builder)
+            self._set_static_if_changed("#cfg-model", model_sig, model_builder)
+
+            hw_sig = self._hw_summary_sig(snap)
+            hw_builder = lambda: panels.build_hw_summary_panel(snap)
+            self._set_static_if_changed("#ov-hw", hw_sig, hw_builder)
+            self._set_static_if_changed("#hw-detail", hw_sig, hw_builder)
+            self._set_static_if_changed(
+                "#hw-cores",
+                tuple(snap["sys"].get("per_cpu") or []),
+                lambda: panels.build_cpu_cores_panel(snap),
+            )
+            self._set_static_if_changed(
+                "#perf-kpis",
+                self._perf_kpi_sig(collector, snap),
+                lambda: panels.build_perf_kpi_panel(collector, snap),
+            )
+            self._set_static_if_changed(
+                "#cfg-options",
+                tuple(sorted(snap["state"].items())),
+                lambda: panels.build_config_panel(snap),
+            )
 
             self._update_plots()
             self._update_tables(snap)
+            self._restore_pane_scroll(pane_scroll)
 
         def _update_plots(self) -> None:
             gen = list(collector.hist_gen)
@@ -403,13 +615,15 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
 
         def _update_tables(self, snap: dict[str, Any]) -> None:
             slots = snap["slots"]
-            t_ov = self.query_one("#tbl-ov-slots", DataTable)
-            t_sf = self.query_one("#tbl-slots-full", DataTable)
-            t_ov.clear()
-            t_sf.clear()
+            ov_rows: list[tuple[str, ...]] = []
+            ov_keys: list[str] = []
+            sf_rows: list[tuple[str, ...]] = []
+            sf_keys: list[str] = []
             if not slots:
-                t_ov.add_row("-", theme.tr("Sin datos", "No data"), theme.tr("Esperando /slots...", "Waiting for /slots..."), "-", "-", "-")
-                t_sf.add_row("-", theme.tr("Sin datos", "No data"), "-", "-", "-", "-", "-", "-")
+                ov_rows.append(("-", theme.tr("Sin datos", "No data"), theme.tr("Esperando /slots...", "Waiting for /slots..."), "-", "-", "-"))
+                ov_keys.append("empty")
+                sf_rows.append(("-", theme.tr("Sin datos", "No data"), "-", "-", "-", "-", "-", "-"))
+                sf_keys.append("empty")
             else:
                 for s in slots[:12]:
                     if not isinstance(s, dict):
@@ -434,79 +648,115 @@ def run_textual_app(collector: MetricsCollector, interval: float) -> int:
                     rem_s = str(n_rem) if n_rem is not None and int(n_rem) >= 0 else "-"
                     spec_s = "on" if s.get("speculative") else "off"
                     det = f"task={task_s} · spec={spec_s}"
-                    t_ov.add_row(sid, st_lbl, f"{formatting.fmt_int(n_past)}/{formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", det)
-                    t_sf.add_row(sid, st_lbl, task_s, f"{formatting.fmt_int(n_past)} / {formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", rem_s, spec_s)
+                    ov_rows.append((sid, st_lbl, f"{formatting.fmt_int(n_past)}/{formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", det))
+                    ov_keys.append(f"slot-{sid}")
+                    sf_rows.append((sid, st_lbl, task_s, f"{formatting.fmt_int(n_past)} / {formatting.fmt_int(n_ctx)}", f"{pct:.1f}%", f"{formatting.fmt_int(n_dec)}", rem_s, spec_s))
+                    sf_keys.append(f"slot-{sid}")
+            self._sync_table("#tbl-ov-slots", ov_rows, ov_keys)
+            self._sync_table("#tbl-slots-full", sf_rows, sf_keys)
 
             # Turn history table
-            t_turns = self.query_one("#tbl-turns", DataTable)
-            t_turns.clear()
+            turn_rows: list[tuple[str, ...]] = []
             for turn in collector.turn_history:
-                t_turns.add_row(
-                    turn["time"],
-                    formatting.fmt_int(turn["p_tok"]),
-                    formatting.fmt_int(turn["g_tok"]),
-                    f"{turn['p_tps']:.1f}",
-                    f"{turn['g_tps']:.1f}",
-                    f"{turn['dur']:.1f}s",
+                turn_rows.append(
+                    (
+                        turn["time"],
+                        formatting.fmt_int(turn["p_tok"]),
+                        formatting.fmt_int(turn["g_tok"]),
+                        f"{turn['p_tps']:.1f}",
+                        f"{turn['g_tps']:.1f}",
+                        f"{turn['dur']:.1f}s",
+                    )
                 )
+            self._sync_table(
+                "#tbl-turns",
+                turn_rows,
+                [f"turn-{i}" for i in range(len(turn_rows))],
+            )
 
             # LLM buffer breakdown across VRAM vs RAM/CPU
             br = snap["llm_breakdown"]
-            t_llm = self.query_one("#tbl-llm-mem", DataTable)
-            t_llm.clear()
+            llm_rows: list[tuple[str, ...]] = []
+            llm_keys: list[str] = []
             if br.get("items"):
                 for it in br["items"]:
-                    t_llm.add_row(it["component"], it["location"], it["backend"], formatting.fmt_mib(it["mib"]), it["detail"])
+                    llm_rows.append((it["component"], it["location"], it["backend"], formatting.fmt_mib(it["mib"]), it["detail"]))
+                    llm_keys.append(f"llm-{it['component']}|{it['backend']}|{it['location']}")
                 draft_cap = ""
                 if br.get("draft_total_layers") is not None:
                     draft_cap = f" · MTP {br.get('draft_offloaded_layers', '?')}/{br.get('draft_total_layers', '?')}"
-                t_llm.add_row(
-                    "TOTAL LLM (VRAM / RAM)",
-                    theme.tr("Resumen", "Summary"),
-                    f"{theme.tr('capas', 'layers')} {br.get('offloaded_layers', '?')}/{br.get('total_layers', '?')}{draft_cap}",
-                    f"VRAM {formatting.fmt_mib(br['vram_total_mib'])} | RAM {formatting.fmt_mib(br['ram_total_mib'])}",
-                    theme.tr("Calculado desde logs de arranque", "Computed from startup logs"),
+                total_loc = theme.tr("Resumen", "Summary")
+                total_detail = theme.tr("Calculado desde logs de arranque", "Computed from startup logs")
+                llm_rows.append(
+                    (
+                        "TOTAL LLM (VRAM / RAM)",
+                        total_loc,
+                        f"{theme.tr('capas', 'layers')} {br.get('offloaded_layers', '?')}/{br.get('total_layers', '?')}{draft_cap}",
+                        f"VRAM {formatting.fmt_mib(br['vram_total_mib'])} | RAM {formatting.fmt_mib(br['ram_total_mib'])}",
+                        total_detail,
+                    )
                 )
+                llm_keys.append("llm-total")
             else:
-                t_llm.add_row("-", theme.tr("Sin datos de arranque", "No startup data"), "-", "-", theme.tr("Esperando logs de IA-Local", "Waiting for IA-Local logs"))
+                no_data = theme.tr("Sin datos de arranque", "No startup data")
+                waiting = theme.tr("Esperando logs de IA-Local", "Waiting for IA-Local logs")
+                llm_rows.append(("-", no_data, "-", "-", waiting))
+                llm_keys.append("llm-empty")
+            self._sync_table("#tbl-llm-mem", llm_rows, llm_keys)
 
             # Named VRAM / GTT processes
-            t_vp = self.query_one("#tbl-vram-procs", DataTable)
-            t_vp.clear()
+            vram_rows: list[tuple[str, ...]] = []
+            vram_keys: list[str] = []
             if snap["vram_procs"]:
                 for p in snap["vram_procs"]:
-                    t_vp.add_row(str(p["pid"]), p["name"], formatting.fmt_mib(p["vram_mib"]), formatting.fmt_mib(p["gtt_mib"]), p["cmd"])
+                    vram_rows.append((str(p["pid"]), p["name"], formatting.fmt_mib(p["vram_mib"]), formatting.fmt_mib(p["gtt_mib"]), p["cmd"]))
+                    vram_keys.append(f"vram-{p['pid']}")
             else:
-                t_vp.add_row("-", theme.tr("Sin procesos detectados", "No processes detected"), "-", "-", theme.tr("Requiere DRM fdinfo (AMD/Intel) o nvidia-smi", "Requires DRM fdinfo (AMD/Intel) or nvidia-smi"))
+                no_procs = theme.tr("Sin procesos detectados", "No processes detected")
+                req = theme.tr("Requiere DRM fdinfo (AMD/Intel) o nvidia-smi", "Requires DRM fdinfo (AMD/Intel) or nvidia-smi")
+                vram_rows.append(("-", no_procs, "-", "-", req))
+                vram_keys.append("vram-empty")
+            self._sync_table("#tbl-vram-procs", vram_rows, vram_keys)
 
             # Top named RAM processes
-            t_rp = self.query_one("#tbl-ram-procs", DataTable)
-            t_rp.clear()
+            ram_rows: list[tuple[str, ...]] = []
+            ram_keys: list[str] = []
             for p in snap["top_ram_procs"]:
-                t_rp.add_row(str(p["pid"]), p["name"], formatting.fmt_mib(p["rss_mib"]), f"{p['ram_pct']:.1f}%", str(p["threads"]))
+                ram_rows.append((str(p["pid"]), p["name"], formatting.fmt_mib(p["rss_mib"]), f"{p['ram_pct']:.1f}%", str(p["threads"])))
+                ram_keys.append(f"ram-{p['pid']}")
+            self._sync_table("#tbl-ram-procs", ram_rows, ram_keys)
 
             # Top named CPU processes
-            t_cp = self.query_one("#tbl-cpu-procs", DataTable)
-            t_cp.clear()
+            cpu_rows: list[tuple[str, ...]] = []
+            cpu_keys: list[str] = []
             for p in snap["top_cpu_procs"]:
-                t_cp.add_row(str(p["pid"]), p["name"], f"{p['cpu_pct']:.1f}%", formatting.fmt_mib(p["rss_mib"]), str(p["threads"]))
+                cpu_rows.append((str(p["pid"]), p["name"], f"{p['cpu_pct']:.1f}%", formatting.fmt_mib(p["rss_mib"]), str(p["threads"])))
+                cpu_keys.append(f"cpu-{p['pid']}")
+            self._sync_table("#tbl-cpu-procs", cpu_rows, cpu_keys)
 
             # KV Summary + Prometheus metrics in Tab 4
             m = snap["metrics"]
             kv_pct = m.get("llamacpp:kv_cache_usage_ratio", 0.0) * 100.0
             kv_tok = int(m.get("llamacpp:kv_cache_tokens", 0))
-            kv_line = Text()
-            kv_line.append(theme.tr("KV Cache Global: ", "Global KV Cache: "), style=f"bold {theme.ACTIVE_THEME.cyan}")
-            kv_line.append_text(formatting.make_bar(kv_pct, 36))
-            kv_line.append(f"  {kv_pct:.1f}% ({formatting.fmt_int(kv_tok)} {theme.tr('tokens en KV', 'tokens in KV')})", style=formatting.color_for_pct(kv_pct))
-            self.query_one("#slots-kv-summary", Static).update(
-                Panel(kv_line, title=f"{theme.ACTIVE_THEME.section_bullet} {theme.tr('Estado del KV Cache', 'KV Cache Status')}", box=box.ROUNDED, border_style=theme.ACTIVE_THEME.cyan)
-            )
 
-            t_pr = self.query_one("#tbl-prom", DataTable)
-            t_pr.clear()
-            for k in sorted(m.keys()):
-                t_pr.add_row(k, f"{m[k]:.4g}")
+            def _build_kv_summary() -> Panel:
+                kv_line = Text()
+                kv_line.append(theme.tr("KV Cache Global: ", "Global KV Cache: "), style=f"bold {theme.ACTIVE_THEME.cyan}")
+                kv_line.append_text(formatting.make_bar(kv_pct, 36))
+                kv_line.append(f"  {kv_pct:.1f}% ({formatting.fmt_int(kv_tok)} {theme.tr('tokens en KV', 'tokens in KV')})", style=formatting.color_for_pct(kv_pct))
+                return Panel(
+                    kv_line,
+                    title=f"{theme.ACTIVE_THEME.section_bullet} {theme.tr('Estado del KV Cache', 'KV Cache Status')}",
+                    box=box.ROUNDED,
+                    border_style=theme.ACTIVE_THEME.cyan,
+                )
+
+            self._set_static_if_changed("#slots-kv-summary", (kv_pct, kv_tok), _build_kv_summary)
+
+            metric_keys = sorted(m.keys())
+            prom_rows = [(k, f"{m[k]:.4g}") for k in metric_keys]
+            prom_keys = [f"prom-{k}" for k in metric_keys]
+            self._sync_table("#tbl-prom", prom_rows, prom_keys)
 
     LLMMetricsApp().run()
     return 0
