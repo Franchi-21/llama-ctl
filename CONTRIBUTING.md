@@ -19,7 +19,8 @@ Contributions, bug fixes, themes, and documentation improvements are welcome. Ke
 | :--- | :--- |
 | `llama-ctl.fish` | CLI entrypoint and command dispatch. |
 | `lib/` | Modular Fish libraries (`config`, `docker`, `i18n`, `models`, `parsers`, `profiles`, `theme`, `ui`) and Python TOML helpers (`state_toml.py`, `theme/loader.py`). |
-| `llm_metrics.py` | 6-tab Textual + `plotext` TUI monitor and live HTTP benchmark. |
+| `llm_metrics.py` | Thin entry point for the `monitor/` package. |
+| `monitor/` | 6-tab Textual + `plotext` TUI monitor and live HTTP benchmark modules (`theme`, `formatting`, `parsers`, `hardware`, `memory`, `benchmark`, `collector`, `panels`, `tui`, `cli`). |
 | `completions/llama-ctl.fish` | Dynamic bilingual Fish shell completions. |
 | `themes/*.toml` | Built-in visual themes (TOML format only). |
 | `install.sh` | CachyOS / Arch Linux installer. |

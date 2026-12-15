@@ -45,6 +45,7 @@ class TestSyntaxAndAssets(unittest.TestCase):
             REPO_ROOT / "lib" / "theme" / "loader.py",
             REPO_ROOT / "llm_metrics.py",
         ]
+        py_files.extend(sorted((REPO_ROOT / "monitor").glob("*.py")))
         for fpath in py_files:
             with self.subTest(file=str(fpath.relative_to(REPO_ROOT))):
                 py_compile.compile(str(fpath), doraise=True)

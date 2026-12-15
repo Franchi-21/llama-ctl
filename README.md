@@ -14,7 +14,7 @@ Installed automatically by `./install.sh` on CachyOS / Arch Linux:
 | Layer | Packages | Purpose |
 | :--- | :--- | :--- |
 | **System (`pacman`)** | `fish`, `fzf`, `docker`, `docker-compose`, `python`, `python-pip`, `curl`, `fd` | CLI runtime, interactive menus, Docker orchestration, healthchecks, fast GGUF discovery. |
-| **Python (TUI Monitor)** | `rich`, `psutil`, `textual`, `textual-plotext` | 6-tab live monitor (`llm_metrics.py`) and HTTP micro-benchmark. |
+| **Python (TUI Monitor)** | `rich`, `psutil`, `textual`, `textual-plotext` | 6-tab live monitor (`monitor/` package, entry point `llm_metrics.py`) and HTTP micro-benchmark. |
 | **Python (CLI Helpers)** | Stdlib only (`tomllib`, `struct`) | Profile/state TOML I/O (`lib/state_toml.py`) and TOML themes (`lib/theme/loader.py`). |
 | **GPU Runtime** | `/dev/kfd` + `/dev/dri` (**ROCm**) or `/dev/dri` (**Vulkan**) | Hardware acceleration inside `ghcr.io/ggml-org/llama.cpp:server-{rocm,vulkan}`. |
 
@@ -79,6 +79,6 @@ python3 -m unittest discover -s tests -v
 | Suite | Covers |
 | :--- | :--- |
 | `tests/test_syntax_and_assets.py` | `fish -n`, `bash -n`, `py_compile`, built-in `themes/*.toml` + `loader.py`, and Docker config structure. |
-| `tests/test_python_modules.py` | `state_toml.py` TOML round-trip/clone, `theme/loader.py` fallbacks/errors, and `llm_metrics.py` (LLAMA_DIR, themes, lang, GGUF metadata, Prometheus, memory breakdown). |
+| `tests/test_python_modules.py` | `state_toml.py` TOML round-trip/clone, `theme/loader.py` fallbacks/errors, and `llm_metrics.py` / `monitor/` (LLAMA_DIR, themes, lang, GGUF metadata, Prometheus, memory breakdown). |
 | `tests/test_fish_units.py` | Isolated unit tests for `i18n`, `parsers`, `models` (split GGUF, MoE, GGUF header), `theme`, `profiles`, and `docker` override/router generation. |
 | `tests/test_cli_e2e.py` | End-to-end `llama-ctl.fish` commands (`help`, `lang`, `theme`, `profiles`, Docker lifecycle with stubs) and `install.sh` (`--dry-run` and custom `--dir`). |

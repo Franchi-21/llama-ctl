@@ -164,6 +164,7 @@ class TestCliEndToEnd(unittest.TestCase):
         for rel in ("llama-ctl.fish", "docker-compose.yml", "install.sh", "llm_metrics.py"):
             shutil.copy2(REPO_ROOT / rel, self.app_dir / rel)
         shutil.copytree(REPO_ROOT / "lib", self.app_dir / "lib")
+        shutil.copytree(REPO_ROOT / "monitor", self.app_dir / "monitor")
         shutil.copytree(REPO_ROOT / "themes", self.app_dir / "themes")
         shutil.copytree(REPO_ROOT / "completions", self.app_dir / "completions")
 

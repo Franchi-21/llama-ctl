@@ -10,6 +10,7 @@ Fish CLI/TUI. Configure, launch, monitor `llama.cpp` (`llama-server`) in Docker.
 | `lib/` | Modular Fish libraries sourced by CLI, plus two standalone Python TOML helpers. Most shared logic. |
 | `lib/ui/` | Fish files for interactive terminal UI: visual primitives/fzf wrappers, bilingual parameter explanations, fzf selectors, `tune` menu + submenus/quick search, help text. Loaded via `lib/ui.fish`. |
 | `lib/theme/` | Theme subsystem: `loader.py` (stdlib TOML theme parser, `--env` + `--preview` output), `ui.fish` (theme listing + interactive fzf picker). Fish-side theme state/apply logic: `lib/theme.fish`. |
+| `monitor/` | Python package backing `llm_metrics.py`: `theme.py` (TOML theme/lang state), `formatting.py` (Rich colors/bars/units), `parsers.py` (state TOML, HTTP, Prometheus, GGUF, Docker helper), `hardware.py` (GPU/CPU/RAM/disk/process telemetry), `memory.py` (llama-server VRAM/RAM buffer breakdown), `benchmark.py` (live HTTP benchmark), `collector.py` (metrics snapshots/history), `panels.py` (Rich panels), `tui.py` (Textual app), `cli.py` (args + entry point), `constants.py`. |
 | `tests/` | Stdlib `unittest` suite: syntax/asset checks, Fish unit tests, Python module tests, end-to-end CLI/installer tests with stubbed `docker`/`curl`. Run: `python3 -m unittest discover -s tests -v`. |
 | `docs/` | User docs beyond `README.md` overview: Docker setup, profiles, tuning/monitor flags, themes. Sync when CLI behavior changes. |
 | `themes/` | Built-in visual themes, TOML files (`[cli]`, `[fzf]`, `[style]` sections). User themes in `<LLAMA_DIR>/themes/`; override same-named built-ins. |
@@ -41,7 +42,7 @@ Fish CLI/TUI. Configure, launch, monitor `llama.cpp` (`llama-server`) in Docker.
 
 | File | Purpose |
 | :--- | :--- |
-| `llm_metrics.py` | Standalone Python TUI monitor (Textual + `textual-plotext`): 6 tabs (overview, charts, hardware/VRAM/RAM/CPU, slots/KV, logs, config/live bench), GGUF metadata, Prometheus parsing, theme/language integration. Also implements `llama-ctl bench`. |
+| `llm_metrics.py` | Thin executable entry point for the `monitor/` package: Textual + `textual-plotext` TUI monitor with 6 tabs, GGUF metadata, Prometheus parsing, theme/language integration, and `llama-ctl bench`. |
 | `install.sh` | Bash installer for CachyOS / Arch: installs packages + Python TUI deps, creates data directory layout, writes `.env`, links executables into `~/.local/bin`, installs completions. Flags: `--dry-run`, `--skip-deps`, `--dir`, `--lang`, `--yes`. |
 | `docker-compose.yml` | Tracked base service definition (`llm` / container `IA-Local`): GPU devices, groups, volumes, localhost port binding, healthcheck. |
 | `docker-compose.override.yml` | **Generated (gitignored)** each launch from active settings. Carries `LLAMA_ARG_*` env vars, GPU tuning flags, command args. |
