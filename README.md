@@ -44,17 +44,20 @@ Non-interactive flags:
 ## Main Commands
 
 ```fish
-llama-ctl                 # Start last saved state (.last_state.toml)
-llama-ctl tune            # Interactive 5-category config menu (Ctrl+F global search)
-llama-ctl load [name]     # Load a saved TOML profile and start
-llama-ctl edit [name]     # Edit a profile interactively
-llama-ctl copy [src] [N]  # Clone a profile sequentially
-llama-ctl profiles        # List saved profiles
-llama-ctl monitor         # 6-tab TUI monitor (VRAM, tok/s, slots, logs, bench)
-llama-ctl bench           # Live HTTP or native llama-bench benchmark
-llama-ctl status | logs | restart | stop | rm | update
-llama-ctl lang [es|en]    # Switch CLI & monitor language
-llama-ctl theme [name|ls] # Switch TOML visual theme
+llama-ctl                    # Start last saved state (.last_state.toml)
+llama-ctl up [--no-monitor]  # Explicit start; skip auto-launching TUI monitor
+llama-ctl tune               # Interactive 5-category config menu (Ctrl+F global search)
+llama-ctl load [name]        # Load a saved TOML profile and start
+llama-ctl edit [name]        # Edit a profile interactively
+llama-ctl copy [src] [dst|N] # Clone a profile to a name or sequentially
+llama-ctl profiles           # List saved profiles
+llama-ctl profile <subcmd>   # Manage profiles: ls | show | save | load | edit | copy | rm
+llama-ctl monitor            # 6-tab TUI monitor (VRAM, tok/s, slots, logs, bench)
+llama-ctl bench [live|native] # Live HTTP or native llama-bench benchmark
+llama-ctl status | logs | restart | stop | rm | down | update
+llama-ctl lang [es|en]       # Switch CLI & monitor language
+llama-ctl theme [name|file.toml|ls] # Switch TOML visual theme
+llama-ctl help [command]     # Show general or per-command help
 ```
 
 ## Docs
