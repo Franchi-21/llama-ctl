@@ -25,13 +25,14 @@ Contributions, bug fixes, themes, and documentation improvements are welcome. Ke
 | `install.sh` | CachyOS / Arch Linux installer. |
 | `docs/` | User and Docker documentation (English). |
 | `tests/` | Stdlib `unittest` suite covering Fish, Python, TOML, Docker assets, and `install.sh`. |
+| `.agents/` | Repository agent instructions (`AGENTS.md`) and skills for branch/PR workflow and English Markdown docs. |
 
 ## Coding & Style Guidelines
 
 - **Fish (`*.fish`):** must pass `fish -n`. Wrap all user-facing strings with `t "es" "en"` for bilingual support.
 - **Python helpers (`lib/state_toml.py`, `lib/theme/loader.py`):** stdlib only (`tomllib`, `os`, `sys`). `llm_metrics.py` uses only declared deps (`rich`, `psutil`, `textual`, `textual-plotext`).
 - **TOML files:** themes must be valid `.toml` with `name`, `[cli]`, `[fzf]`, and `[style]`, passing `lib/theme/loader.py --env` and `--preview`.
-- **Docs:** written in concise, direct English using tables and short examples. Update relevant files in `docs/` and `README.md` when adding commands, flags, or variables.
+- **Docs:** written in concise, direct English using tables and short examples. Update relevant files in `docs/` and `README.md` when adding or changing commands, flags, environment variables, profile fields, themes, monitor tabs, Docker behavior, install flow, or test layout. Follow `.agents/skills/english-markdown-docs/SKILL.md`.
 
 ## Testing Requirements
 
@@ -45,12 +46,16 @@ Add or update tests under `tests/` whenever you change parsers, CLI subcommands,
 
 ## Branch, Commit & PR Guidelines
 
-- **Branching:** create a feature or fix branch from `main` (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`).
+Follow `.agents/skills/branch-pr-workflow/SKILL.md`.
+
+- **Branching:** create a feature or fix branch from `main` (`feat/<topic>`, `fix/<topic>`, `docs/<topic>`, `refactor/<topic>`, `test/<topic>`, `chore/<topic>`).
+- **Scope:** one branch/PR does one thing. Do not mix unrelated features, fixes, or cleanup.
+- **Commit limit:** maximum 5 commits per branch. Squash/amend before exceeding; split remaining work into another branch/PR.
 - **Commits:** use Conventional Commits (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`).
 - **PR Checklist:**
   - Small, focused diff with a clear summary of *what* changed and *why*.
   - `python3 -m unittest discover -s tests -v` passes locally.
-  - Bilingual strings (`t "es" "en"`), Fish completions, and docs updated if CLI behavior changed.
+  - Bilingual strings (`t "es" "en"`), Fish completions, `lib/ui/help.fish`, and docs (`README.md` + affected `docs/*.md`) updated if CLI or behavior changed.
   - No runtime or local files committed (`.env`, `.last_state.toml`, `docker-compose.override.yml`, `router-presets.ini`).
 
 ## Reporting Issues
